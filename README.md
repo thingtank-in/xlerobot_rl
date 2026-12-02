@@ -1,0 +1,57 @@
+# XLeRobot RL
+
+RL training environments for [XLeRobot](https://github.com/Vector-Wangel/XLeRobot), two SO-101 arms with Feetech STS3215
+servos, and the sim-to-real recipe that gets a policy from MuJoCo onto the robot. Policies are trained here, exported to
+ONNX with a contract file, and run on the robot by the runtime in
+**[xlerobot_rust](https://github.com/thingtank-in/xlerobot_rust)**. Tasks beyond the balancer, experiments and hardware
+add-ons live in **[xlerobot_playground](https://github.com/thingtank-in/xlerobot_playground)**.
+
+[![CI](https://github.com/thingtank-in/xlerobot_rl/actions/workflows/ci.yml/badge.svg)](https://github.com/thingtank-in/xlerobot_rl/actions/workflows/ci.yml)
+
+The layout follows [microduck_rl](https://github.com/pollen-robotics/microduck_rl): one package, one cfg module per task,
+an identified actuator model with domain randomization and backlash, ONNX export with the normalizer baked in, and a
+`mjlab.tasks` entry point so other packages add tasks without touching this one.
+
+## Status
+
+**Stage 0: scaffolding.** The package installs, the SO-101 scene loads, the policy contract round-trips with the Rust
+runtime's, and the task registry is empty. The balancer that works on the robot today is Python and PyTorch in
+[xlerobot-pingpong-balance](https://github.com/PrinceP/xlerobot-pingpong-balance) (both arms, 4 minutes, pretrained
+weights from [zecice](https://github.com/zecice/so101-pingpong-balance)). Porting it to a GPU framework and reproducing its
+numbers is Stage 1: [docs/sim2real.md](docs/sim2real.md).
+
+## Quickstart
+
+Needs [uv](https://docs.astral.sh/uv/). CPU only for now; GPU training comes with the Stage 1 framework choice.
+
+```bash
+git clone https://github.com/thingtank-in/xlerobot_rl
+cd xlerobot_rl
+uv sync
+uv run list-envs        # the task registry (empty until Stage 1)
+uv run pytest           # scene loads, contract round-trips
+```
+
+## Tasks
+
+| Task id | Status | Stage | Description |
+|---|---|---|---|
+| `XLeRobot-Balance` | planned | 1 | Balance a ping-pong ball on a paddle with the wrist camera. Port of the working balancer; must reproduce 97.5 % at 10 s in sim and 4 min on the robot. |
+| `XLeRobot-Catch` | planned | 3 | In [xlerobot_playground](https://github.com/thingtank-in/xlerobot_playground). |
+| `XLeRobot-Juggle` | planned | 4 | In xlerobot_playground. |
+| `XLeRobot-Pass` | planned | 5 | In xlerobot_playground. |
+
+## What is here
+
+- `src/xlerobot_rl/robot/so101/`: the SO-101 MJCF with a clamped paddle and the balance scene
+  ([TheRobotStudio](https://github.com/TheRobotStudio/SO-ARM100) model, Apache-2.0; paddle mesh MIT; see its README).
+- `src/xlerobot_rl/robot/xlerobot_constants.py`: ports, ids, cameras, the LeRobot degree formula, kept in step with the
+  runtime's config.
+- `src/xlerobot_rl/export.py`: `PolicyContract` and `write_contract`, the file `xlerobot_rust`'s `policy_runner` reads.
+- `src/xlerobot_rl/actuator/`, `sysid/`: where the identified STS3215 model and the servo tests go.
+- `docs/sim2real.md`: the recipe, the framework choice, and what each stage must reproduce.
+
+## Licence
+
+Apache-2.0. The SO-101 model files are Apache-2.0 (TheRobotStudio); the paddle mesh is MIT (Samuel Galla and Tim Huber);
+the balance environment being ported is MIT (zecice).

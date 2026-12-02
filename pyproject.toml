@@ -1,0 +1,56 @@
+[build-system]
+requires = ["uv_build>=0.8.19,<0.12"]
+build-backend = "uv_build"
+
+[project]
+name = "xlerobot-rl"
+version = "0.1.0"
+description = "RL training environments and the sim-to-real recipe for XLeRobot (two SO-101 arms, Feetech STS3215), with ONNX export for the Rust runtime"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "src/xlerobot_rl/robot/so101/LICENSE", "src/xlerobot_rl/robot/so101/assets/PADDLE_LICENSE.txt"]
+authors = [{ name = "PrinceP" }]
+# <3.13: BAM (better-actuator-models) pins requires-python <3.13, and training jobs must run
+# the interpreter tested locally.
+requires-python = ">=3.12, <3.13"
+dependencies = [
+    # The physics the current balancer was trained and validated on. The GPU frameworks
+    # (Playground, mjlab) need MuJoCo 4.x; moving is the Stage 1 spike, on purpose.
+    "mujoco==3.17.0",
+    "numpy>=2.0",
+    "onnx>=1.20",
+    "onnxruntime>=1.24",
+    "tomli-w>=1.0",
+]
+
+[project.optional-dependencies]
+# The GPU frameworks (MuJoCo Playground, mjlab) need MuJoCo 4.x and cannot share a lock with
+# the 3.17 pin above. The Stage 1 spike adds one of them, with its pins, in docs/sim2real.md.
+train = ["torch>=2.9"]
+
+[project.urls]
+Repository = "https://github.com/thingtank-in/xlerobot_rl"
+Runtime = "https://github.com/thingtank-in/xlerobot_rust"
+Playground = "https://github.com/thingtank-in/xlerobot_playground"
+
+# Tasks register through mjlab's entry point, the mechanism microduck_rl uses. The registry is
+# empty until Stage 1 ports the balancer.
+[project.entry-points."mjlab.tasks"]
+xlerobot_rl = "xlerobot_rl.tasks"
+
+[project.scripts]
+list-envs = "xlerobot_rl.tasks:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[tool.uv.build-backend]
+# The MJCF and meshes ship inside the wheel.
+module-name = "xlerobot_rl"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+src = ["src"]
+line-length = 110
