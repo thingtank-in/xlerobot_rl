@@ -50,6 +50,21 @@ Vertical blade moves are expensive on this arm: with the face normal held level,
 elbow, because the upper arm is 11 cm and the paddle puts the blade 27 cm beyond the wrist. Fast vertical work is done
 with the wrist (1 cm per 2 deg of pitch), as the juggle baseline in xlerobot_playground does.
 
+## Ball perception
+
+The head camera's view runs along the arms, so one camera fixes where the ball is across the arm and how high it
+is, but hardly how far out along the arm it is, and that is the direction the paddle has to steer. `BallTracker`
+takes rays from any camera at their capture time (70-160 ms late on a robot), plus the ball's apparent radius as a
+coarse range and a weak prior that it stays near the column above its blade centre; the wrist camera's ray, about
+30 deg off the head's, is what makes the depth firm. The bounce is in the process model with the paddle's pose and
+velocity at the instant of contact (fed every physics step in sim; every bus sample on the robot), and the contact
+itself lasts pi / sqrt(k) (10 ms for the blade spring here), which matters: an instantaneous bounce puts the ball
+1.5 cm ahead right after impact. In the playground's juggle sim with the full noise model (18-30 fps, 70-160 ms,
+drops, outliers) the estimate is within about 0.5 cm (median) of the truth and the predicted landing within about
+0.5 cm; the post-bounce window, before the first frames of the new flight arrive, is where the error lives.
+Measured on the robot at Stage 0: the head camera's frame rate, latency and field of view; the detector's HSV
+thresholds on real frames.
+
 ## Pins
 
 The base package pins `mujoco==3.17.0`, the physics the balancer was validated on. Both GPU frameworks need MuJoCo 4.x,

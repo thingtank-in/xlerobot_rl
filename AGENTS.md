@@ -23,6 +23,9 @@ uv run ruff check .
   `scripts/decimate_makermods.py`); FOV, restitution, servo and base gains are placeholders until Stage 0 measures them
   (docs/sim2real.md).
 - `src/xlerobot_rl/sim/`: `ik.PaddleIk` and `camera.Pinhole`, used by the playground's juggle baseline and its tests.
+- `src/xlerobot_rl/perception/`: `head_ball.detect` (paddles and their balls in a head frame, OpenCV),
+  `head_ball.detect_white_ball` (the wrist view), `ballistic.BallTracker` (rays in at their capture time, position,
+  velocity and the next blade crossing out). `tests/fixtures/` holds rendered head frames with known ball pixels.
 - `src/xlerobot_rl/export.py`: `PolicyContract`, `write_contract`, `balance_contract`. Field set pinned by
   `tests/test_contract_roundtrip.py`; the Rust twin is `xlerobot_rust/policy_runner/src/lib.rs`.
 - `src/xlerobot_rl/tasks/`: registry (`TASKS`, `list_envs`) and `balance_env_cfg.py` (the numbers the port must reproduce).

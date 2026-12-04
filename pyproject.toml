@@ -20,6 +20,8 @@ dependencies = [
     "numpy>=2.0",
     "onnx>=1.20",
     "onnxruntime>=1.24",
+    # The head-camera ball detector (perception/head_ball.py), a port of asimov-pingpong-balance's.
+    "opencv-python-headless>=4.10",
     "tomli-w>=1.0",
 ]
 

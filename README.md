@@ -52,7 +52,11 @@ uv run pytest           # scene loads, contract round-trips
 - `src/xlerobot_rl/robot/xlerobot/meshes/`: the base and head shells from the
   [MakerMods XLeRobot](https://github.com/MakerMods/XLeRobot) URDF (Apache-2.0), decimated.
 - `src/xlerobot_rl/sim/`: `PaddleIk` (blade centre and face normal to five joints) and `Pinhole` (is a point in a
-  camera's image, and where).
+  camera's image, and where; the ray back out through a pixel).
+- `src/xlerobot_rl/perception/`: the head-camera ball detector (`head_ball`, a port of
+  [asimov-pingpong-balance](https://huggingface.co/cetiennec/asimov-pingpong-balance)'s red-rubber-then-white-blob
+  detector, extended upward for a bouncing ball) and the ballistic tracker (`ballistic`, a Kalman filter fed by
+  camera rays that arrive late, with the bounce in its process model). Prototypes of the runtime's Rust crates.
 - `src/xlerobot_rl/robot/xlerobot_constants.py`: ports, ids, cameras, the LeRobot degree formula, kept in step with the
   runtime's config.
 - `src/xlerobot_rl/export.py`: `PolicyContract` and `write_contract`, the file `xlerobot_rust`'s `policy_runner` reads.
