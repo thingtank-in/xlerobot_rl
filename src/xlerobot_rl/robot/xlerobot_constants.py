@@ -38,14 +38,14 @@ ARMS = {
         port="/dev/ttyACM0",
         calib_prefix="left_arm_",
         bus_marker_id=7,
-        camera="/dev/v4l/by-path/platform-3610000.usb-usb-0:2.4:1.0-video-index0",
+        camera="/dev/v4l/by-path/platform-3610000.usb-usb-0:2.3:1.0-video-index0",
     ),
     "right": Arm(
         name="right",
         port="/dev/ttyACM1",
         calib_prefix="right_arm_",
         bus_marker_id=9,
-        camera="/dev/v4l/by-path/platform-3610000.usb-usb-0:2.2:1.0-video-index0",
+        camera="/dev/v4l/by-path/platform-3610000.usb-usb-0:1.1:1.0-video-index0",
     ),
 }
 
