@@ -46,8 +46,11 @@ uv run pytest           # scene loads, contract round-trips
 
 - `src/xlerobot_rl/robot/so101/`: the SO-101 MJCF with a clamped paddle and the balance scene
   ([TheRobotStudio](https://github.com/TheRobotStudio/SO-ARM100) model, Apache-2.0; paddle mesh MIT; see its README).
-- `src/xlerobot_rl/robot/xlerobot_scene.py`: the whole XLeRobot in MuJoCo, built from that one arm file: two paddle
-  arms, the pan/tilt head with its camera, a white ball per paddle. `save_xml()` writes it for `mujoco.viewer`.
+- `src/xlerobot_rl/robot/xlerobot_scene.py`: the whole XLeRobot in MuJoCo: the MakerMods base on a planar (x, y, yaw)
+  joint with velocity actuators, two paddle arms from that one arm file, the pan/tilt head with its camera, a white
+  ball per paddle. `save_xml()` writes it for `mujoco.viewer`.
+- `src/xlerobot_rl/robot/xlerobot/meshes/`: the base and head shells from the
+  [MakerMods XLeRobot](https://github.com/MakerMods/XLeRobot) URDF (Apache-2.0), decimated.
 - `src/xlerobot_rl/sim/`: `PaddleIk` (blade centre and face normal to five joints) and `Pinhole` (is a point in a
   camera's image, and where).
 - `src/xlerobot_rl/robot/xlerobot_constants.py`: ports, ids, cameras, the LeRobot degree formula, kept in step with the

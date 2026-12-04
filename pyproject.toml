@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "RL training environments and the sim-to-real recipe for XLeRobot (two SO-101 arms, Feetech STS3215), with ONNX export for the Rust runtime"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE", "src/xlerobot_rl/robot/so101/LICENSE", "src/xlerobot_rl/robot/so101/assets/PADDLE_LICENSE.txt"]
+license-files = ["LICENSE", "src/xlerobot_rl/robot/so101/LICENSE", "src/xlerobot_rl/robot/so101/assets/PADDLE_LICENSE.txt", "src/xlerobot_rl/robot/xlerobot/meshes/LICENCE.txt"]
 authors = [{ name = "PrinceP" }]
 # <3.13: BAM (better-actuator-models) pins requires-python <3.13, and training jobs must run
 # the interpreter tested locally.

@@ -30,13 +30,16 @@ says otherwise.**
 
 ## The XLeRobot scene
 
-`xlerobot_rl.robot.xlerobot_scene.build_scene()` assembles the whole robot from the one SO-101 file with `MjSpec`:
-both paddle arms (`left_*`, `right_*`), the pan/tilt head with its camera, a white ball per paddle, a visual cart.
-Facts baked in, and their status:
+`xlerobot_rl.robot.xlerobot_scene.build_scene()` assembles the whole robot with `MjSpec`: the MakerMods base on a
+planar joint, both paddle arms from the one SO-101 file (`left_*`, `right_*`), the pan/tilt head with its camera, a
+white ball per paddle. Facts baked in, and their status:
 
 | Fact | Value | Source |
 |---|---|---|
-| Arm bases | (-0.093, +0.138, 0.744) and (-0.093, -0.137, 0.744) m, arms along +x | MakerMods XLeRobot URDF (CAD, not measured) |
+| Base geometry | IKEA cart, omniwheel plate, neck, arm mounts, head shells (`robot/xlerobot/meshes`, decimated from 18 MB to 5.6 MB by `scripts/decimate_makermods.py`) | [MakerMods XLeRobot](https://github.com/MakerMods/XLeRobot) URDF, Apache-2.0 |
+| Base motion | planar: `base_x`, `base_y` slides and `base_yaw`, velocity actuators `base_vx`, `base_vy`, `base_wz` (1 m/s, 2 rad/s, 80 N, kv 200), dry friction 5 N standing in for stalled wheels; `drive_base()` takes the runtime's (vx, vy, wz) in the base frame | wheels not modelled as joints; gains are placeholders |
+| Masses | base 8 kg, head 0.27 kg, arms from the SO-101 file: about 10 kg in all | the URDF's 79 kg is a CAD artefact; the real robot is about 12 kg |
+| Arm bases | (-0.093, +0.138, 0.744) and (-0.093, -0.137, 0.744) m, arms along +x | MakerMods XLeRobot URDF (CAD, not measured; one build measured its mounts 12 cm higher) |
 | Head camera | pan at (-0.0675, 0, 1.094), tilt +(0.031, 0, 0.0545) about y, camera +(0.0355, 0.0195, 0.032) looking +x | URDF |
 | Head camera FOV | fovy 55 deg, 640x360 | assumed; measure (Stage 0) |
 | Wrist camera | fovy 62 deg, 640x480 | zecice's fit |

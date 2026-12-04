@@ -7,11 +7,15 @@ import pytest
 from xlerobot_rl.robot.xlerobot_scene import (
     ARMS,
     BALL_RADIUS,
+    BASE_JOINTS,
     BLADE_HALF_THICKNESS,
     SceneConfig,
     arm_actuator_ids,
     arm_joint_qpos_adr,
+    base_actuator_ids,
+    base_pose,
     build_scene,
+    drive_base,
     reset_scene,
     restitution_to_solref,
 )
@@ -27,7 +31,8 @@ def model():
 def test_scene_has_both_arms_head_cameras_and_balls(model):
     names = {model.actuator(i).name for i in range(model.nu)}
     assert {f"{a}_{j}" for a in ARMS for j in ("shoulder_pan", "elbow_flex", "gripper")} <= names
-    assert {"head_pan", "head_tilt"} <= names and model.nu == 14
+    assert {"head_pan", "head_tilt", "base_vx", "base_vy", "base_wz"} <= names and model.nu == 17
+    assert {model.joint(j).name for j in range(model.njnt)} >= set(BASE_JOINTS)
     assert {model.camera(i).name for i in range(model.ncam)} == {"head", "left_wrist", "right_wrist"}
     for a in ARMS:
         model.site(f"{a}_blade_center")
@@ -38,6 +43,45 @@ def test_scene_has_both_arms_head_cameras_and_balls(model):
 def test_full_model_compiles_with_visuals():
     m = build_scene().compile()
     assert m.nmesh > 0 and m.ntex >= 2
+    for name in ("makermods_base_light", "makermods_head_pan_dark", "makermods_head_tilt_light"):
+        m.mesh(name)
+    # The whole robot weighs about 12 kg, not the URDF's 79.
+    assert 9 < m.body_mass.sum() < 14
+
+
+def test_fixed_base_has_no_base_joints():
+    m = build_scene(SceneConfig(light_model=True, base="fixed")).compile()
+    assert m.nu == 14 and base_actuator_ids(m).size == 0
+    assert np.all(base_pose(m, mujoco.MjData(m)) == 0)
+    with pytest.raises(ValueError):
+        build_scene(SceneConfig(base="wheels"))
+
+
+def test_base_drives_in_its_own_frame_and_holds_when_stopped():
+    cfg = SceneConfig(light_model=True, balls=())
+    m = build_scene(cfg).compile()
+    d = mujoco.MjData(m)
+    reset_scene(m, d, cfg)
+    for _ in range(480):
+        mujoco.mj_step(m, d)
+    assert np.allclose(base_pose(m, d), 0, atol=1e-3), "the arms' reaction forces must not creep the base"
+    drive_base(m, d, 0.0, 0.0, np.pi / 2)
+    for _ in range(480):
+        mujoco.mj_step(m, d)
+    yaw = base_pose(m, d)[2]
+    assert 1.2 < yaw < 1.6
+    blade_before = d.site("left_blade_center").xpos.copy()
+    drive_base(m, d, 0.3, 0.0, 0.0)  # forward in the base frame: world +y after the quarter turn
+    for _ in range(480):
+        mujoco.mj_step(m, d)
+    x, y, _ = base_pose(m, d)
+    assert abs(x) < 0.08 and 0.2 < y < 0.32, base_pose(m, d)
+    moved = d.site("left_blade_center").xpos - blade_before
+    assert moved[1] == pytest.approx(y, abs=0.02), "the arms ride on the base"
+    drive_base(m, d, 0.0, 0.0, 0.0)
+    for _ in range(240):
+        mujoco.mj_step(m, d)
+    assert np.allclose(base_pose(m, d)[:2], [x, y], atol=0.02)
 
 
 def test_home_is_level_and_balls_rest_on_their_blades():

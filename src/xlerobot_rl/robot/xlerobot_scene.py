@@ -1,9 +1,11 @@
-"""The whole XLeRobot in MuJoCo: two SO-101 paddle arms, the pan/tilt head with its camera, and white balls.
+"""The whole XLeRobot in MuJoCo: the MakerMods base, two SO-101 paddle arms, the pan/tilt head camera, white balls.
 
 Built with `MjSpec` from the single SO-101 model (`so101_new_calib_paddle.xml`) attached twice, so the arm, the paddle
-and the wrist camera have one definition. The placement of the arm bases and the head chain comes from the MakerMods
-XLeRobot URDF (`xlerobot.urdf`, nominal CAD values, not yet measured on the robot: Stage 0 of the plan). The cart is a
-visual box only.
+and the wrist camera have one definition. The base (IKEA cart, omniwheel plate, neck, arm mounts, head shells) is the
+MakerMods XLeRobot URDF's geometry (`robot/xlerobot/meshes`, Apache-2.0), and the arm bases and head chain sit at its
+frames (nominal CAD values, not yet measured on the robot: Stage 0 of the plan). The base moves on a planar joint
+(x, y, yaw) driven by velocity actuators, the same (vx, vy, wz) the runtime's `robot.base` intent carries; the three
+omniwheels are not modelled as joints.
 
     from xlerobot_rl.robot.xlerobot_scene import build_scene
     model = build_scene().compile()
@@ -54,6 +56,15 @@ HEAD_PAN_RANGE = (-1.6, 1.6)
 HEAD_TILT_RANGE = (-0.8, 1.2)
 """Tilt positive = looking down."""
 
+BASE_JOINTS = ("base_x", "base_y", "base_yaw")
+"""The planar base: slide along world x and y (m), then yaw about z (rad). Actuators `base_vx`, `base_vy`, `base_wz`."""
+MAKERMODS_MESH_DIR = Path(__file__).parent / "xlerobot" / "meshes"
+_BASE_MESHES = (("makermods_base_dark", (0.08, 0.08, 0.08, 1)), ("makermods_base_grey", (0.55, 0.57, 0.58, 1)),
+                ("makermods_base_light", (0.92, 0.92, 0.9, 1)))
+_HEAD_PAN_MESHES = (("makermods_head_pan_dark", (0.08, 0.08, 0.08, 1)), ("makermods_head_pan_light", (0.92, 0.92, 0.9, 1)))
+_HEAD_TILT_MESHES = (("makermods_head_tilt_dark", (0.08, 0.08, 0.08, 1)), ("makermods_head_tilt_grey", (0.55, 0.57, 0.58, 1)),
+                     ("makermods_head_tilt_light", (0.92, 0.92, 0.9, 1)))
+
 
 @dataclass
 class SceneConfig:
@@ -82,8 +93,20 @@ class SceneConfig:
     """STS3215 stall torque at 12 V, N m."""
     light_model: bool = False
     """Drop visual-only geometry: faster to load and step, nothing to render."""
-    cart: bool = True
-    """A visual box for the cart and a column for the head."""
+    base: str = "planar"
+    """`planar`: the base rides on x, y, yaw joints with velocity actuators (`base_vx`, `base_vy`, `base_wz`);
+    `fixed`: welded to the floor (no base joints or actuators)."""
+    base_mass: float = 8.0
+    """The cart, base plate, batteries, neck and electronics, kg (the whole robot is about 12 kg; the arms and head
+    carry their own). The URDF's 75 kg is a CAD artefact."""
+    base_max_speed: float = 1.0
+    """Velocity command limits, m/s and rad/s."""
+    base_max_yaw_rate: float = 2.0
+    base_kv: float = 200.0
+    """Velocity servo gain of the base, N s/m (yaw: N m s/rad at a tenth of it). Placeholder until the omniwheel
+    base is identified; with the force limits it reaches 1 m/s in about 0.1 s."""
+    base_max_force: float = 80.0
+    """Three STS3215 wheels through 5 cm omniwheels push about this hard, N (yaw torque: a fifth of it, N m)."""
     extra: dict = field(default_factory=dict)
 
 
@@ -156,14 +179,38 @@ def build_scene(cfg: SceneConfig | None = None) -> mujoco.MjSpec:
     if not cfg.light_model:
         floor.material = "groundplane"
 
-    # The cart: visual only, roughly a RASKOG cart with the arm plate on top and a column for the head.
-    if cfg.cart and not cfg.light_model:
-        z_plate = ARM_BASE_POS["left"][2]
-        spec.worldbody.add_geom(name="cart_body", type=mujoco.mjtGeom.mjGEOM_BOX, pos=[-0.17, 0, z_plate / 2],
-                                size=[0.19, 0.225, z_plate / 2], material="cart", contype=0, conaffinity=0, group=2)
-        spec.worldbody.add_geom(name="head_column", type=mujoco.mjtGeom.mjGEOM_BOX,
-                                pos=[HEAD_PAN_POS[0], 0, (z_plate + HEAD_PAN_POS[2]) / 2],
-                                size=[0.02, 0.03, (HEAD_PAN_POS[2] - z_plate) / 2], material="cart", contype=0, conaffinity=0, group=2)
+    # The base: the MakerMods cart with its omniwheel plate, neck and arm mounts, on a planar joint. Its frame is the
+    # URDF's base_link: x forward, y left, z up, origin on the floor under the cart. Visual meshes only: the joints
+    # hold it at floor height, and nothing the arms do reaches the cart.
+    base = spec.worldbody.add_body(name="base")
+    base.mass = cfg.base_mass
+    base.ipos[:] = [-0.05, 0, 0.35]
+    base.inertia[:] = [0.9, 0.9, 0.2]
+    base.explicitinertial = True
+    if cfg.base == "planar":
+        for name, axis, jtype, fl in (("base_x", [1, 0, 0], mujoco.mjtJoint.mjJNT_SLIDE, 5.0),
+                                      ("base_y", [0, 1, 0], mujoco.mjtJoint.mjJNT_SLIDE, 5.0),
+                                      ("base_yaw", [0, 0, 1], mujoco.mjtJoint.mjJNT_HINGE, 1.0)):
+            # Dry friction stands in for stalled wheels: the arms' reaction forces do not creep the base.
+            base.add_joint(name=name, type=jtype, axis=axis, damping=1.0, frictionloss=fl)
+        for name, joint, kv, lim, force in (("base_vx", "base_x", cfg.base_kv, cfg.base_max_speed, cfg.base_max_force),
+                                            ("base_vy", "base_y", cfg.base_kv, cfg.base_max_speed, cfg.base_max_force),
+                                            ("base_wz", "base_yaw", cfg.base_kv / 10, cfg.base_max_yaw_rate,
+                                             cfg.base_max_force / 5)):
+            a = spec.add_actuator(name=name, target=joint, trntype=mujoco.mjtTrn.mjTRN_JOINT)
+            a.gainprm[0] = kv
+            a.biasprm[:3] = [0, 0, -kv]
+            a.biastype = mujoco.mjtBias.mjBIAS_AFFINE
+            a.ctrlrange[:] = [-lim, lim]
+            a.forcerange[:] = [-force, force]
+    elif cfg.base != "fixed":
+        raise ValueError(f"base must be 'planar' or 'fixed', not {cfg.base!r}")
+    if not cfg.light_model:
+        for name, rgba in _BASE_MESHES + _HEAD_PAN_MESHES + _HEAD_TILT_MESHES:
+            spec.add_mesh(name=name, file=str(MAKERMODS_MESH_DIR / f"{name}.stl"))
+        for name, rgba in _BASE_MESHES:
+            base.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name, rgba=list(rgba),
+                          contype=0, conaffinity=0, group=2)
 
     # Two arms from the one SO-101 model.
     for arm in ARMS:
@@ -183,32 +230,33 @@ def build_scene(cfg: SceneConfig | None = None) -> mujoco.MjSpec:
         cam.resolution[:] = cfg.wrist_resolution
         if cfg.light_model:
             _strip_visuals(child)
-        frame = spec.worldbody.add_frame(pos=list(ARM_BASE_POS[arm]))
+        frame = base.add_frame(pos=list(ARM_BASE_POS[arm]))
         frame.attach_body(child.body("base"), prefix=f"{arm}_")
 
-    # The head: pan about z, tilt about y (positive looks down), camera looking along +x of the tilt link.
-    pan = spec.worldbody.add_body(name="head_pan", pos=list(HEAD_PAN_POS))
+    # The head: pan about z, tilt about y (positive looks down), camera looking along +x of the tilt link. The
+    # MakerMods shells are modelled in the base frame, so each sits at minus its link's position.
+    pan = base.add_body(name="head_pan", pos=list(HEAD_PAN_POS))
     pan.add_joint(name="head_pan", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, 0, 1], range=list(HEAD_PAN_RANGE),
                   damping=0.6, armature=0.028, frictionloss=0.052)
-    pan.mass = 0.08
-    pan.ipos[:] = [0, 0, 0.02]
-    pan.inertia[:] = [2e-5, 2e-5, 2e-5]
+    pan.mass = 0.12
+    pan.ipos[:] = [0, 0, 0.03]
+    pan.inertia[:] = [5e-5, 5e-5, 3e-5]
     pan.explicitinertial = True
     if not cfg.light_model:
-        pan.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.02, 0.02, 0.025], pos=[0, 0, 0.025], rgba=[0.1, 0.1, 0.1, 1],
-                     contype=0, conaffinity=0, group=2)
+        for name, rgba in _HEAD_PAN_MESHES:
+            pan.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name, rgba=list(rgba),
+                         pos=list(-np.array(HEAD_PAN_POS)), contype=0, conaffinity=0, group=2)
     tilt = pan.add_body(name="head_tilt", pos=list(HEAD_TILT_POS))
     tilt.add_joint(name="head_tilt", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, 1, 0], range=list(HEAD_TILT_RANGE),
                    damping=0.6, armature=0.028, frictionloss=0.052)
-    tilt.mass = 0.08
-    tilt.ipos[:] = [0.02, 0, 0.02]
-    tilt.inertia[:] = [2e-5, 2e-5, 2e-5]
+    tilt.mass = 0.15
+    tilt.ipos[:] = [0.0, 0, 0.03]
+    tilt.inertia[:] = [8e-5, 8e-5, 6e-5]
     tilt.explicitinertial = True
     if not cfg.light_model:
-        tilt.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.03, 0.045, 0.02], pos=[0.02, 0, 0.03], rgba=[0.93, 0.93, 0.93, 1],
-                      contype=0, conaffinity=0, group=2)
-        tilt.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.008, 0.006], pos=list(HEAD_CAMERA_POS),
-                      quat=[0.707107, 0, 0.707107, 0], rgba=[0.05, 0.05, 0.05, 1], contype=0, conaffinity=0, group=2)
+        for name, rgba in _HEAD_TILT_MESHES:
+            tilt.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name, rgba=list(rgba),
+                          pos=list(-(np.array(HEAD_PAN_POS) + np.array(HEAD_TILT_POS))), contype=0, conaffinity=0, group=2)
     # MuJoCo cameras look along their -z with +y up: x = (0,-1,0), y = (0,0,1) puts -z on +x of the link.
     quat = np.zeros(4)
     mujoco.mju_mat2Quat(quat, np.array([[0, 0, -1], [-1, 0, 0], [0, 1, 0]], float).ravel())
@@ -240,7 +288,7 @@ def build_scene(cfg: SceneConfig | None = None) -> mujoco.MjSpec:
 
 
 def save_xml(path: str | Path, cfg: SceneConfig | None = None) -> Path:
-    """Write the scene as one MJCF next to the SO-101 meshes, for `python -m mujoco.viewer --mjcf <path>`."""
+    """Write the scene as one MJCF for `python -m mujoco.viewer --mjcf <path>` (mesh paths point into this package)."""
     path = Path(path)
     path.write_text(build_scene(cfg).to_xml())
     return path
@@ -256,6 +304,32 @@ def arm_joint_qpos_adr(model: mujoco.MjModel, arm: str) -> np.ndarray:
 
 def arm_joint_dof_adr(model: mujoco.MjModel, arm: str) -> np.ndarray:
     return np.array([model.joint(f"{arm}_{j}").dofadr[0] for j in ARM_JOINTS])
+
+
+def base_actuator_ids(model: mujoco.MjModel) -> np.ndarray:
+    """`base_vx`, `base_vy`, `base_wz` (world-frame velocity commands); empty for a fixed base."""
+    if model.nu == 0 or mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_ACTUATOR, "base_vx") < 0:
+        return np.zeros(0, int)
+    return np.array([model.actuator(n).id for n in ("base_vx", "base_vy", "base_wz")])
+
+
+def base_pose(model: mujoco.MjModel, data: mujoco.MjData) -> np.ndarray:
+    """(x, y, yaw) of the base in the world; zeros for a fixed base."""
+    if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "base_x") < 0:
+        return np.zeros(3)
+    return np.array([data.qpos[model.joint(j).qposadr[0]] for j in BASE_JOINTS])
+
+
+def drive_base(model: mujoco.MjModel, data: mujoco.MjData, vx: float, vy: float, wz: float) -> None:
+    """Command the base in its own frame (forward, left, counter-clockwise), as `robot.base` does on the runtime.
+
+    The slide joints are world-aligned, so the command is rotated by the current yaw."""
+    ids = base_actuator_ids(model)
+    if ids.size == 0:
+        return
+    yaw = base_pose(model, data)[2]
+    c, s = np.cos(yaw), np.sin(yaw)
+    data.ctrl[ids] = [c * vx - s * vy, s * vx + c * vy, wz]
 
 
 def home_pose() -> np.ndarray:
@@ -276,6 +350,7 @@ def reset_scene(model: mujoco.MjModel, data: mujoco.MjData, cfg: SceneConfig | N
         data.qpos[arm_joint_qpos_adr(model, arm)] = q
         data.ctrl[arm_actuator_ids(model, arm)] = q
         data.ctrl[model.actuator(f"{arm}_gripper").id] = 0.0
+    data.ctrl[base_actuator_ids(model)] = 0.0
     mujoco.mj_forward(model, data)
     for arm in cfg.balls:
         c = data.site(f"{arm}_blade_center").xpos
