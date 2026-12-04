@@ -14,7 +14,8 @@ an identified actuator model with domain randomization and backlash, ONNX export
 
 ## Status
 
-**Stage 0: scaffolding.** The package installs, the SO-101 scene loads, the policy contract round-trips with the Rust
+**Stage 0: scaffolding, plus the XLeRobot scene.** The package installs, the SO-101 scene loads, the whole-robot scene
+(both paddle arms, pan/tilt head camera, white balls) builds from it, the policy contract round-trips with the Rust
 runtime's, and the task registry is empty. The balancer that works on the robot today is Python and PyTorch in
 [xlerobot-pingpong-balance](https://github.com/PrinceP/xlerobot-pingpong-balance) (both arms, 4 minutes, pretrained
 weights from [zecice](https://github.com/zecice/so101-pingpong-balance)). Porting it to a GPU framework and reproducing its
@@ -38,13 +39,17 @@ uv run pytest           # scene loads, contract round-trips
 |---|---|---|---|
 | `XLeRobot-Balance` | planned | 1 | Balance a ping-pong ball on a paddle with the wrist camera. Port of the working balancer; must reproduce 97.5 % at 10 s in sim and 4 min on the robot. |
 | `XLeRobot-Catch` | planned | 3 | In [xlerobot_playground](https://github.com/thingtank-in/xlerobot_playground). |
-| `XLeRobot-Juggle` | planned | 4 | In xlerobot_playground. |
+| `XLeRobot-Juggle` | sim baseline | 4 | In xlerobot_playground: a mirror-law juggler bounces both balls on the XLeRobot scene from here; RL to come. |
 | `XLeRobot-Pass` | planned | 5 | In xlerobot_playground. |
 
 ## What is here
 
 - `src/xlerobot_rl/robot/so101/`: the SO-101 MJCF with a clamped paddle and the balance scene
   ([TheRobotStudio](https://github.com/TheRobotStudio/SO-ARM100) model, Apache-2.0; paddle mesh MIT; see its README).
+- `src/xlerobot_rl/robot/xlerobot_scene.py`: the whole XLeRobot in MuJoCo, built from that one arm file: two paddle
+  arms, the pan/tilt head with its camera, a white ball per paddle. `save_xml()` writes it for `mujoco.viewer`.
+- `src/xlerobot_rl/sim/`: `PaddleIk` (blade centre and face normal to five joints) and `Pinhole` (is a point in a
+  camera's image, and where).
 - `src/xlerobot_rl/robot/xlerobot_constants.py`: ports, ids, cameras, the LeRobot degree formula, kept in step with the
   runtime's config.
 - `src/xlerobot_rl/export.py`: `PolicyContract` and `write_contract`, the file `xlerobot_rust`'s `policy_runner` reads.

@@ -1,4 +1,4 @@
-"""Robot definitions: XLeRobot constants and the SO-101 MJCF assets."""
+"""Robot definitions: XLeRobot constants, the SO-101 MJCF assets and the whole-robot scene builder."""
 
 from pathlib import Path
 

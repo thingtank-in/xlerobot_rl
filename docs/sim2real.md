@@ -1,15 +1,18 @@
 # The sim-to-real recipe
 
-As of 2026-12-02. Recommendation: **adopt the parts, not the stack.**
+As of 2026-12-04. Recommendation: **adopt the parts, not the stack, and stay on CPU MuJoCo until the sample count
+says otherwise.**
 
 - Copy **microduck's runtime pattern** (in xlerobot_rust): one process owns the bus, a safety layer has the final say.
-- Move training to **microduck_rl's recipe**: MuJoCo Warp on a GPU + rsl_rl PPO, an identified actuator model, backlash,
-  and ONNX export with the normalizer baked in.
-- Use **microduck-playground** as the worked example of taking that recipe to new tasks: task-package layout, BAM friction
+- Train with **plain multiprocess PPO on MuJoCo 3.17**, the recipe zecice's balancer and
+  [asimov-pingpong-balance](https://huggingface.co/cetiennec/asimov-pingpong-balance) both use: Asimov's head-camera
+  balancer trains in about an hour on 32 CPU cores. Take from microduck_rl the parts that matter on any simulator: an
+  identified actuator model, backlash, ONNX export with the normalizer baked in.
+- Use **microduck-playground** as the worked example of taking a recipe to new tasks: task-package layout, BAM friction
   randomization, the ONNX policy contract, cloud training on Hugging Face Jobs.
-- Pick the GPU framework with a short spike at the start of Stage 1: **MuJoCo Playground** (already has an SO-101 with system
-  identification, a wrist-camera policy and a sim-to-real deploy path) or **mjlab** (larger community, used by microduck).
-  Both are MuJoCo Warp + rsl_rl + PyTorch. Default to Playground for the SO-101 head start.
+- Keep the GPU frameworks (**MuJoCo Playground**, **mjlab**; MuJoCo Warp + rsl_rl + PyTorch, MuJoCo 4.x) as the option
+  if juggling or passing needs far more samples than balancing did. Playground has an SO-101 with system identification;
+  mjlab has the larger community. Either is a branch with its own pins.
 - Use MuJoCo's built-in `mujoco.batch` for fast CPU work that stays on MuJoCo 3.17: a quick balancer retrain, batched
   planning baselines, GPU-vs-CPU physics checks.
 
@@ -19,15 +22,35 @@ As of 2026-12-02. Recommendation: **adopt the parts, not the stack.**
 |---|---|---|
 | [microduck_rl](https://github.com/pollen-robotics/microduck_rl) | mjlab + rsl_rl, 4096 envs, BAM actuator model, backlash as a passive hinge, ONNX export. Code Apache-2.0, meshes CC BY-NC-SA. | High: the recipe and tooling. |
 | [microduck-playground](https://github.com/Vottivott/microduck-playground) | Continuation of microduck_rl with ten new tasks, an ONNX contract module, HF Jobs training. | Medium-high: the pattern for adding tasks; a ball-balance task to compare with. |
+| [asimov-pingpong-balance](https://huggingface.co/cetiennec/asimov-pingpong-balance) | A white ping-pong ball balanced on a red-rubber paddle by a 1.2 m biped, **from the head camera only**: classical detector (red rubber mask, white blob inside it, ray to the blade plane), a Kalman filter that replays each frame at its capture time (about 105 ms late, 18-30 fps, outliers and drops randomised), CPU PPO (about 1 h on 32 cores), 40-value observation, 5 joint deltas at 50 Hz, a bounce stage with restitution 0.87 through a direct spring-damper contact, an MPC baseline. MIT. | High: proves the head-camera route for a white ball, and that CPU training is enough for balancing. Its contact and detector are copied here. |
 | [MuJoCo Playground](https://github.com/google-deepmind/mujoco_playground) | PyTorch on MuJoCo Warp with rsl_rl. Has an SO-101: hardware setup, teleop, `mujoco.sysid` task, `SO101PickCubeVision`, a sim/real deploy script. `mujoco[sysid]>=4.0.0`. | High: the only framework with an SO-101, a wrist camera, sysid and a real deploy path. |
 | [mjlab](https://github.com/mujocolab/mjlab) | Isaac Lab-style manager API on MuJoCo Warp. `mujoco-warp~=4.0.1`, `rsl-rl-lib` pinned by mjlab itself. No arm tasks. | High: the base of microduck_rl. An SO-101 has to be added. |
 | [BAM](https://bam.readthedocs.io/) | Identified actuator models; ships an STS3215. `pip install better-actuator-models`, Python <3.13. | Start from it; check against our step responses at kp 64 with the paddle. |
 | `mujoco.batch` | Batched CPU simulation built into MuJoCo 3.17. | Medium: CPU speedup on the current physics; no rendering. |
 
+## The XLeRobot scene
+
+`xlerobot_rl.robot.xlerobot_scene.build_scene()` assembles the whole robot from the one SO-101 file with `MjSpec`:
+both paddle arms (`left_*`, `right_*`), the pan/tilt head with its camera, a white ball per paddle, a visual cart.
+Facts baked in, and their status:
+
+| Fact | Value | Source |
+|---|---|---|
+| Arm bases | (-0.093, +0.138, 0.744) and (-0.093, -0.137, 0.744) m, arms along +x | MakerMods XLeRobot URDF (CAD, not measured) |
+| Head camera | pan at (-0.0675, 0, 1.094), tilt +(0.031, 0, 0.0545) about y, camera +(0.0355, 0.0195, 0.032) looking +x | URDF |
+| Head camera FOV | fovy 55 deg, 640x360 | assumed; measure (Stage 0) |
+| Wrist camera | fovy 62 deg, 640x480 | zecice's fit |
+| Ball on paddle restitution | 0.85 via `restitution_to_solref` (direct spring-damper, k = 1e5) | assumed; measure (Stage 0) |
+| Arm servos | kp 150 N m/rad, kv 2 N m s/rad, 2.94 N m cap | placeholder; the file's kp 998 rings at the torque cap. Identify (Stage 0) |
+
+Vertical blade moves are expensive on this arm: with the face normal held level, 3 cm of rise costs about 20 deg of
+elbow, because the upper arm is 11 cm and the paddle puts the blade 27 cm beyond the wrist. Fast vertical work is done
+with the wrist (1 cm per 2 deg of pitch), as the juggle baseline in xlerobot_playground does.
+
 ## Pins
 
 The base package pins `mujoco==3.17.0`, the physics the balancer was validated on. Both GPU frameworks need MuJoCo 4.x,
-so they cannot share this lock file; the Stage 1 spike adds one of them on a branch with its own pins:
+so they cannot share this lock file; a spike would add one of them on a branch with its own pins:
 
 - Playground: `playground>=1.0.1`, `warp-lang` 1.18, `mujoco_warp` from its git branch, Python 3.12-3.13.
 - mjlab: `mjlab` 1.6.x (it pins `rsl-rl-lib` and `mujoco-warp` itself), `torch>=2.14`.
