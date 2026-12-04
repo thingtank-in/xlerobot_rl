@@ -160,6 +160,9 @@ def build_scene(cfg: SceneConfig | None = None) -> mujoco.MjSpec:
     spec.visual.headlight.specular[:] = [0.1, 0.1, 0.1]
     spec.visual.global_.azimuth = 150
     spec.visual.global_.elevation = -20
+    spec.visual.global_.offwidth = 1280  # offscreen buffer large enough for 720p renders
+    spec.visual.global_.offheight = 720
+    spec.visual.quality.shadowsize = 4096
     spec.worldbody.add_light(pos=[0.5, 0, 3], dir=[0, 0, -1], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL)
     spec.worldbody.add_light(pos=[1.5, 1.0, 2.0], dir=[-0.6, -0.4, -0.7], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL,
                              diffuse=[0.3, 0.3, 0.3])
