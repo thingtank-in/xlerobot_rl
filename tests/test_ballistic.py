@@ -179,3 +179,27 @@ def test_crossing_prediction_from_the_apex_lands_within_two_centimetres():
                 t_err.append(abs(c[0] - nxt[0]))
     assert len(xy_err) >= 5
     assert np.median(xy_err) < 0.02 and np.median(t_err) < 0.02
+
+
+def test_a_batch_gives_the_same_estimate_as_one_by_one():
+    """`batch()` rewinds once for a frame's rays; the result must equal applying them one at a time."""
+    rng = np.random.default_rng(4)
+    trs = []
+    for _ in range(2):
+        tr = BallTracker(TrackerConfig(max_step=1 / 480))
+        tr.set_plane(Plane(BLADE, UP))
+        tr.reset(0.0, BLADE + [0, 0, 0.05], np.array([0.05, 0.0, 1.0]))
+        trs.append(tr)
+    for k in range(1, 40):
+        t = k / 30
+        stamp = max(t - 0.1, 0.0)
+        rays = [rng.normal(size=3) for _ in range(3)]
+        for tr in trs:
+            tr.advance(t)
+        for d in rays:
+            trs[0].update_ray(stamp, CAM, d / np.linalg.norm(d), 0.01)
+        with trs[1].batch():
+            for d in rays:
+                trs[1].update_ray(stamp, CAM, d / np.linalg.norm(d), 0.01)
+    np.testing.assert_allclose(trs[0].x, trs[1].x, atol=1e-9)
+    np.testing.assert_allclose(trs[0].P, trs[1].P, atol=1e-12)

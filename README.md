@@ -23,15 +23,20 @@ numbers is Stage 1: [docs/sim2real.md](docs/sim2real.md).
 
 ## Quickstart
 
-Needs [uv](https://docs.astral.sh/uv/). CPU only for now; GPU training comes with the Stage 1 framework choice.
+Needs [uv](https://docs.astral.sh/uv/). CPU only: the trainer is multiprocess PPO on MuJoCo 3.17.
 
 ```bash
 git clone https://github.com/thingtank-in/xlerobot_rl
 cd xlerobot_rl
 uv sync
 uv run list-envs        # the task registry (empty until Stage 1)
-uv run pytest           # scene loads, contract round-trips
+uv run pytest           # scene loads, contract round-trips, tracker, exporter, vector env
+
+uv sync --extra train   # the CPU build of torch, for training
+uv run --extra train xlerobot-train --env xlerobot_rl.rl.toy_env:make_env --name toy --iters 30   # a smoke test
 ```
+
+Tasks train with `xlerobot-train --env module:function`; the juggle policy's recipe is in xlerobot_playground.
 
 ## Tasks
 
@@ -39,7 +44,7 @@ uv run pytest           # scene loads, contract round-trips
 |---|---|---|---|
 | `XLeRobot-Balance` | planned | 1 | Balance a ping-pong ball on a paddle with the wrist camera. Port of the working balancer; must reproduce 97.5 % at 10 s in sim and 4 min on the robot. |
 | `XLeRobot-Catch` | planned | 3 | In [xlerobot_playground](https://github.com/thingtank-in/xlerobot_playground). |
-| `XLeRobot-Juggle` | sim baseline | 4 | In xlerobot_playground: a mirror-law juggler bounces both balls on the XLeRobot scene from here; RL to come. |
+| `XLeRobot-Juggle` | sim, RL | 4 | In xlerobot_playground: a mirror-law juggler on the XLeRobot scene from here, plus an RL residual trained with `xlerobot_rl.rl` from the head-camera tracker; 71 % of randomised 20 s arm-episodes reach 50 bounces (22 % without RL). |
 | `XLeRobot-Pass` | planned | 5 | In xlerobot_playground. |
 
 ## What is here
@@ -59,7 +64,11 @@ uv run pytest           # scene loads, contract round-trips
   camera rays that arrive late, with the bounce in its process model). Prototypes of the runtime's Rust crates.
 - `src/xlerobot_rl/robot/xlerobot_constants.py`: ports, ids, cameras, the LeRobot degree formula, kept in step with the
   runtime's config.
-- `src/xlerobot_rl/export.py`: `PolicyContract` and `write_contract`, the file `xlerobot_rust`'s `policy_runner` reads.
+- `src/xlerobot_rl/rl/`: CPU PPO, a port of zecice's trainer (MIT) made generic: any env factory in worker
+  processes, several agents per env (one per arm), a running observation normaliser, checkpoints and a CSV log;
+  `xlerobot-train` is its CLI. Torch is only needed here (`--extra train`).
+- `src/xlerobot_rl/export.py`: `PolicyContract` and `write_contract`, the file `xlerobot_rust`'s `policy_runner` reads;
+  `export_mlp_onnx`, the policy as ONNX (opset 17: normaliser, MLP, output clip and scale) built from plain weights.
 - `src/xlerobot_rl/actuator/`, `sysid/`: where the identified STS3215 model and the servo tests go.
 - `docs/sim2real.md`: the recipe, the framework choice, and what each stage must reproduce.
 

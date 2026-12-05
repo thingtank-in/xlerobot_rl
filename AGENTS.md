@@ -10,6 +10,8 @@ exists because breaking it gives a policy that works in the viewer and fails on 
 uv sync
 uv run list-envs          # task registry (empty until Stage 1)
 uv run pytest             # CPU tests: scenes load, balls bounce as configured, IK and projection, contract round-trips
+uv sync --extra train     # CPU torch; then the PPO test runs too
+uv run --extra train xlerobot-train --env module:function --name NAME   # writes runs/NAME/ (gitignored)
 uv run ruff check .
 ```
 
@@ -26,7 +28,12 @@ uv run ruff check .
 - `src/xlerobot_rl/perception/`: `head_ball.detect` (paddles and their balls in a head frame, OpenCV),
   `head_ball.detect_white_ball` (the wrist view), `ballistic.BallTracker` (rays in at their capture time, position,
   velocity and the next blade crossing out). `tests/fixtures/` holds rendered head frames with known ball pixels.
-- `src/xlerobot_rl/export.py`: `PolicyContract`, `write_contract`, `balance_contract`. Field set pinned by
+- `src/xlerobot_rl/rl/`: `ppo` (torch port of zecice's PPO), `vec_env.VecEnv` (env factory `module:function` in
+  spawned workers; env protocol in its docstring: `n_agents`, `reset(seed)`, `step(actions)`, `meta()`),
+  `normalizer.RunningMeanStd`, `train` (`xlerobot-train`), `toy_env` (a two-agent env for tests). Only `ppo` and
+  `train` import torch.
+- `src/xlerobot_rl/export.py`: `PolicyContract`, `write_contract`, `balance_contract`; `export_mlp_onnx` and its numpy
+  twin `mlp_forward` (input `obs`, output `action`). Field set pinned by
   `tests/test_contract_roundtrip.py`; the Rust twin is `xlerobot_rust/policy_runner/src/lib.rs`.
 - `src/xlerobot_rl/tasks/`: registry (`TASKS`, `list_envs`) and `balance_env_cfg.py` (the numbers the port must reproduce).
 - `src/xlerobot_rl/actuator/`, `sysid/`: STS3215 model and servo tests, Stage 0-1.

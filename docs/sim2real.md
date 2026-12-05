@@ -7,7 +7,11 @@ says otherwise.**
 - Train with **plain multiprocess PPO on MuJoCo 3.17**, the recipe zecice's balancer and
   [asimov-pingpong-balance](https://huggingface.co/cetiennec/asimov-pingpong-balance) both use: Asimov's head-camera
   balancer trains in about an hour on 32 CPU cores. Take from microduck_rl the parts that matter on any simulator: an
-  identified actuator model, backlash, ONNX export with the normalizer baked in.
+  identified actuator model, backlash, ONNX export with the normalizer baked in. Measured here (2026-12-05,
+  `xlerobot_rl.rl`): the juggle residual policy, with the tracker in the loop and everything randomised, trains in
+  27 min on a 16-thread laptop (4.8 M arm-steps at about 3000 per second, 14 sim workers, the trainer on 2 threads).
+  The rollout, not the update, is the cost: the tracker's replay was made 2x cheaper (one covariance update per
+  flight segment, one replay per frame) without changing its output.
 - Use **microduck-playground** as the worked example of taking a recipe to new tasks: task-package layout, BAM friction
   randomization, the ONNX policy contract, cloud training on Hugging Face Jobs.
 - Keep the GPU frameworks (**MuJoCo Playground**, **mjlab**; MuJoCo Warp + rsl_rl + PyTorch, MuJoCo 4.x) as the option

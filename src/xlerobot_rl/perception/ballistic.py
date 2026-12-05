@@ -15,11 +15,13 @@ before the new stamp, and replays everything in time order up to now. The same i
 from __future__ import annotations
 
 import bisect
+import contextlib
 from dataclasses import dataclass, field
 
 import numpy as np
 
 G = np.array([0.0, 0.0, -9.81])
+_I3 = np.eye(3)
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,10 @@ class BallTracker:
         self.plane: Plane | None = None
         self.bounced = False
         self._dwell = 0.0
+        self._pend = 0.0
+        """Flight time not yet applied to P (see `_flush`), and the process noise it carries."""
+        self._pend_q = (0.0, 0.0, 0.0)
+        self._batch: list[_Measurement] | None = None
         self._checkpoints: list[tuple[float, np.ndarray, np.ndarray, float]] = []
         self._measurements: list[_Measurement] = []
         self._planes: list[tuple[float, Plane]] = []
@@ -103,6 +109,7 @@ class BallTracker:
         self.t = float(t)
         self.x = np.concatenate([np.asarray(pos, float), np.zeros(3) if vel is None else np.asarray(vel, float)])
         self.P = np.diag([pos_sigma**2] * 3 + [vel_sigma**2] * 3)
+        self._pend, self._pend_q = 0.0, (0.0, 0.0, 0.0)
         self.bounced = False
         self.rejected = 0
         self.relocks = 0
@@ -120,6 +127,12 @@ class BallTracker:
     @property
     def vel(self) -> np.ndarray:
         return self.x[3:]
+
+    @property
+    def last_seen(self) -> float | None:
+        """Capture time of the newest camera measurement the filter accepted (the prior does not count), or None."""
+        stamps = [m.t for m in self._measurements if m.gated]
+        return max(stamps) if stamps else None
 
     def set_plane(self, plane: Plane, t: float | None = None) -> None:
         """The paddle the ball bounces on, as the robot's forward kinematics knows it at time `t` (default: now).
@@ -147,28 +160,52 @@ class BallTracker:
     # Process model ----------------------------------------------------------------------------------------------
 
     def _accel(self, v: np.ndarray) -> np.ndarray:
-        return G - self.cfg.drag * np.linalg.norm(v) * v
+        if self.cfg.drag == 0.0:
+            return G
+        return G - self.cfg.drag * np.sqrt(v @ v) * v
+
+    def _flush(self) -> None:
+        """Apply the free flight since the last covariance update to P in one go.
+
+        The state is integrated step by step (the bounce needs it), but between bounces the covariance only needs
+        F(T) and the accumulated process noise, so it is propagated once per segment instead of every step (the
+        per-step 6x6 products dominated replay). The noise is the per-step model's, summed: each `max_step` adds
+        (accel_noise * dt)^2 of velocity variance, and the sum is carried exactly (`_accumulate`)."""
+        T = self._pend
+        if T <= 0.0:
+            return
+        qpp, qpv, qvv = self._pend_q
+        self._pend, self._pend_q = 0.0, (0.0, 0.0, 0.0)
+        F = np.eye(6)
+        F[:3, 3:] = T * _I3
+        Q = np.zeros((6, 6))
+        Q[:3, :3] = _I3 * qpp
+        Q[:3, 3:] = Q[3:, :3] = _I3 * qpv
+        Q[3:, 3:] = _I3 * qvv
+        self.P = F @ self.P @ F.T + Q
+
+    def _accumulate(self, dt: float) -> None:
+        """Add one step to the pending segment: the noise so far is carried through F(dt), then this step's added,
+        the same sum the per-step update computes (per axis: position, cross and velocity terms)."""
+        qpp, qpv, qvv = self._pend_q
+        q = (self.cfg.accel_noise * dt) ** 2
+        self._pend_q = (qpp + 2 * dt * qpv + dt * dt * qvv + q * dt * dt / 4, qpv + dt * qvv + q * dt / 2, qvv + q)
+        self._pend += dt
 
     def _step(self, dt: float) -> None:
         plane = self._plane_at(self.t)
         p, v = self.x[:3], self.x[3:]
         if self._dwell > 0:
             # On the rubber: the ball rides with the paddle until the contact time is over, then leaves.
+            self._flush()
             self._dwell -= dt
             self.x[:3] = p + (plane.velocity if plane is not None else 0.0) * dt
-            self.P[3:, 3:] += np.eye(3) * (self.cfg.accel_noise * dt) ** 2
+            self.P[3:, 3:] += _I3 * (self.cfg.accel_noise * dt) ** 2
             return
         a = self._accel(v)
         p_new = p + v * dt + 0.5 * a * dt * dt
         v_new = v + a * dt
-        F = np.eye(6)
-        F[:3, 3:] = dt * np.eye(3)
-        q = (self.cfg.accel_noise * dt) ** 2
-        Q = np.zeros((6, 6))
-        Q[:3, :3] = np.eye(3) * q * dt * dt / 4
-        Q[:3, 3:] = Q[3:, :3] = np.eye(3) * q * dt / 2
-        Q[3:, 3:] = np.eye(3) * q
-        self.P = F @ self.P @ F.T + Q
+        self._accumulate(dt)
         if plane is not None:
             n = plane.normal
             height = (p_new - plane.point) @ n - self.cfg.contact_offset
@@ -177,8 +214,9 @@ class BallTracker:
                 vn = (v_new - plane.velocity) @ n
                 v_new = v_new - (1 + self.cfg.restitution) * vn * n
                 p_new = p_new - height * n
-                self.P[:3, :3] += np.eye(3) * self.cfg.bounce_pos_noise**2
-                self.P[3:, 3:] += np.eye(3) * self.cfg.bounce_vel_noise**2
+                self._flush()
+                self.P[:3, :3] += _I3 * self.cfg.bounce_pos_noise**2
+                self.P[3:, 3:] += _I3 * self.cfg.bounce_vel_noise**2
                 self.bounced = True
                 self._dwell = self.cfg.contact_time
         self.x = np.concatenate([p_new, v_new])
@@ -189,6 +227,7 @@ class BallTracker:
             self._step(dt)
             self.t += dt
         self.t = t
+        self._flush()
 
     # Measurements -----------------------------------------------------------------------------------------------
 
@@ -232,21 +271,42 @@ class BallTracker:
         self.P = I_KH @ self.P @ I_KH.T + K @ R @ K.T
         return True
 
+    @contextlib.contextmanager
+    def batch(self):
+        """Measurements given inside are applied together on exit: one rewind and replay for all of them. Use it
+        for one frame's rays (head ray, its range, the wrist ray), which share a capture time; the result is the
+        same as giving them one by one, at a third of the cost."""
+        self._batch = []
+        try:
+            yield self
+        finally:
+            ms, self._batch = self._batch, None
+            self._ingest_all(ms)
+
     def _ingest(self, m: _Measurement) -> None:
-        if m.t < self.t - self.cfg.history:
-            return  # older than the history: dropped
-        if m.t >= self.t:
-            self._predict_to(m.t)
-            if self._apply(m):
-                self._measurements.append(m)
-            self._checkpoint()
+        if self._batch is not None:
+            self._batch.append(m)
+        else:
+            self._ingest_all([m])
+
+    def _ingest_all(self, ms: list[_Measurement]) -> None:
+        ms = sorted((m for m in ms if m.t >= self.t - self.cfg.history), key=lambda m: m.t)  # older: dropped
+        if not ms:
             return
-        # Late: rewind to the checkpoint before the stamp and replay.
-        idx = max(i for i, c in enumerate(self._checkpoints) if c[0] <= m.t + 1e-12)
+        if ms[0].t >= self.t:
+            for m in ms:
+                self._predict_to(m.t)
+                if self._apply(m):
+                    self._measurements.append(m)
+                self._checkpoint()
+            return
+        # Late: rewind to the checkpoint before the earliest stamp and replay.
+        idx = max(i for i, c in enumerate(self._checkpoints) if c[0] <= ms[0].t + 1e-12)
         t0, x0, P0, dwell0 = self._checkpoints[idx]
         now = self.t
         self.t, self.x, self.P, self._dwell = t0, x0.copy(), P0.copy(), dwell0
-        later = sorted([mm for mm in self._measurements if mm.t > t0] + [m], key=lambda mm: mm.t)
+        self._pend, self._pend_q = 0.0, (0.0, 0.0, 0.0)
+        later = sorted([mm for mm in self._measurements if mm.t > t0] + ms, key=lambda mm: mm.t)
         self._measurements = [mm for mm in self._measurements if mm.t <= t0]
         self._checkpoints = self._checkpoints[: idx + 1]
         for mm in later:
