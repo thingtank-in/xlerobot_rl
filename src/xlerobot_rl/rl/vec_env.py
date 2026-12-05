@@ -10,6 +10,7 @@ The env protocol (no gymnasium dependency):
     env.step(actions (n_agents, act_dim)) -> obs, reward (n_agents,), terminated (n_agents,), truncated (n_agents,),
                                              info (dict; info["episodes"]: one stats dict per agent when it ends)
     env.meta() -> dict (anything the trainer passes to the exporter: action scale, contract TOML, ...)
+    env.set_level(level)  (optional) curriculum difficulty in [0, 1], 1 = the full task; used from the next reset
 
 Each agent is one row of the batch. When any agent's episode ends the worker resets the whole env (domain
 randomisation is per env); the others are marked truncated there, so their value is bootstrapped, not zeroed.
@@ -60,6 +61,11 @@ def _worker(conn, factory: str, env_kwargs: dict, seeds: list[int]) -> None:
                 final.append(fo)
             conn.send((np.concatenate(obs), np.concatenate(rew), np.concatenate(term), np.concatenate(trunc),
                        np.concatenate(final), eps))
+        elif cmd == "level":
+            for e in envs:
+                if hasattr(e, "set_level"):
+                    e.set_level(data)
+            conn.send(None)
         elif cmd == "meta":
             conn.send(envs[0].meta())
         elif cmd == "close":
@@ -91,6 +97,13 @@ class VecEnv:
         for c in self.conns:
             c.send(("reset", None))
         return np.concatenate([c.recv() for c in self.conns])
+
+    def set_level(self, level: float) -> None:
+        """Curriculum difficulty for every env that has `set_level`; it takes effect at each env's next reset."""
+        for c in self.conns:
+            c.send(("level", float(level)))
+        for c in self.conns:
+            c.recv()
 
     def step(self, actions: np.ndarray):
         actions = np.asarray(actions, np.float32).reshape(self.n_rows, self.act_dim)

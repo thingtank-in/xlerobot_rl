@@ -12,6 +12,7 @@ uv run list-envs          # task registry (empty until Stage 1)
 uv run pytest             # CPU tests: scenes load, balls bounce as configured, IK and projection, contract round-trips
 uv sync --extra train     # CPU torch; then the PPO test runs too
 uv run --extra train xlerobot-train --env module:function --name NAME   # writes runs/NAME/ (gitignored)
+#   --curriculum-iters N: ramp env.set_level from 0 to 1 over N iterations; --resume continues from last.pt
 uv run ruff check .
 ```
 
@@ -29,7 +30,8 @@ uv run ruff check .
   `head_ball.detect_white_ball` (the wrist view), `ballistic.BallTracker` (rays in at their capture time, position,
   velocity and the next blade crossing out). `tests/fixtures/` holds rendered head frames with known ball pixels.
 - `src/xlerobot_rl/rl/`: `ppo` (torch port of zecice's PPO), `vec_env.VecEnv` (env factory `module:function` in
-  spawned workers; env protocol in its docstring: `n_agents`, `reset(seed)`, `step(actions)`, `meta()`),
+  spawned workers; env protocol in its docstring: `n_agents`, `reset(seed)`, `step(actions)`, `meta()`, optional
+  `set_level(level)` for a curriculum),
   `normalizer.RunningMeanStd`, `train` (`xlerobot-train`), `toy_env` (a two-agent env for tests). Only `ppo` and
   `train` import torch.
 - `src/xlerobot_rl/export.py`: `PolicyContract`, `write_contract`, `balance_contract`; `export_mlp_onnx` and its numpy

@@ -6,6 +6,10 @@ One iteration: rollout (`--steps` ticks of every row) -> GAE -> PPO update -> lo
 `<out>/<name>/`: args.json, log.csv, last.pt, and the policy as `policy.onnx` + `policy.toml` (the contract comes
 from the env's `meta()`), plus `best.*` for the best rolling mean of `--metric` over finished episodes. The
 simulators run in `--workers` processes; the policy and the update stay in this one (torch on 2 threads).
+
+Curriculum: with `--curriculum-iters N` the env's difficulty (`env.set_level`, 0 easy .. 1 the full task) ramps
+linearly from `--curriculum-start` to 1 over the first N iterations, then stays at 1. `best.*` is only picked from
+iterations at the full task, so an easy-level score never stands in for the real one.
 """
 
 from __future__ import annotations
@@ -64,10 +68,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--clip", type=float, default=0.2)
     p.add_argument("--target-kl", type=float, default=0.03)
     p.add_argument("--metric", default="return", help="episode stat that picks best.onnx (rolling mean)")
+    p.add_argument("--curriculum-iters", type=int, default=0, help="ramp the env's difficulty to 1 over this many")
+    p.add_argument("--curriculum-start", type=float, default=0.0, help="difficulty at iteration 0")
     p.add_argument("--save-every", type=int, default=25)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--resume", action="store_true", help="continue from <out>/<name>/last.pt")
     return p.parse_args(argv)
+
+
+def curriculum_level(a: argparse.Namespace, it: int) -> float:
+    """Difficulty for iteration `it` (0-based): a linear ramp to 1, or 1 without a curriculum."""
+    if a.curriculum_iters <= 0:
+        return 1.0
+    return float(min(1.0, a.curriculum_start + (1.0 - a.curriculum_start) * it / a.curriculum_iters))
 
 
 def train(a: argparse.Namespace) -> Path:
@@ -90,6 +103,8 @@ def train(a: argparse.Namespace) -> Path:
     T, N, D, A = a.steps, env.n_rows, env.obs_dim, env.act_dim
     print(f"{run}: {N} rows ({a.workers} workers x {a.envs_per_worker} envs x {env.n_agents} agents), "
           f"obs {D}, act {A}, {T * N} samples per iteration")
+    level = curriculum_level(a, start)
+    env.set_level(level)
     obs = env.reset()
     if start == 0:
         norm.update(obs)
@@ -100,6 +115,9 @@ def train(a: argparse.Namespace) -> Path:
     try:
         for it in range(start, a.iters):
             t0 = time.time()
+            if curriculum_level(a, it) != level:
+                level = curriculum_level(a, it)
+                env.set_level(level)
             b_obs = np.zeros((T, N, D), np.float32)
             b_act = np.zeros((T, N, A), np.float32)
             b_logp, b_val, b_rew, b_vnext, b_done = (np.zeros((T, N), np.float32) for _ in range(5))
@@ -126,7 +144,7 @@ def train(a: argparse.Namespace) -> Path:
                      {"obs": b_obs, "act": b_act, "logp": b_logp, "adv": adv, "ret": ret}.items()}
             st = ppo_update(ac, opt, batch, a.epochs, a.minibatches, a.clip, ent_coef=a.ent_coef, target_kl=a.target_kl)
             total += T * N
-            row = {"iter": it + 1, "samples": total, "sps": round(T * N / (time.time() - t0)),
+            row = {"iter": it + 1, "samples": total, "sps": round(T * N / (time.time() - t0)), "level": round(level, 4),
                    "rollout_s": round(t_roll, 2), "episodes": n_eps,
                    "std": round(float(ac.log_std.detach().exp().mean()), 4), **{k: round(v, 5) for k, v in st.items()}}
             keys = sorted({k for e in window for k, v in e.items() if isinstance(v, int | float | bool)})
@@ -141,10 +159,12 @@ def train(a: argparse.Namespace) -> Path:
                     writer.writeheader()
             writer.writerow(row)
             log_file.flush()
-            print("  ".join(f"{k} {v}" for k, v in row.items() if k in ("iter", "samples", "sps", "std", "kl")
+            print("  ".join(f"{k} {v}" for k, v in row.items() if k in ("iter", "samples", "sps", "level", "std", "kl")
                             or k.startswith("ep_")), flush=True)
-            metric = row.get(f"ep_{a.metric}")
-            improved = metric is not None and len(window) >= 50 and metric > best
+            # At the full task only, and over episodes that ran at it (the window outlives a level change).
+            full = [float(e[a.metric]) for e in window if e.get(a.metric) is not None and e.get("level", 1.0) >= 1.0]
+            metric = float(np.mean(full)) if len(full) >= 50 else None
+            improved = level >= 1.0 and metric is not None and metric > best
             if improved:
                 best = metric
             if (it + 1) % a.save_every == 0 or it + 1 == a.iters or improved:

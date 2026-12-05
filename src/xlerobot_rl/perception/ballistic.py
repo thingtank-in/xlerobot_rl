@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import bisect
 import contextlib
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -151,18 +152,7 @@ class BallTracker:
             del self._planes[:drop]
             del self._plane_times[:drop]
 
-    def _plane_at(self, t: float) -> Plane | None:
-        if not self._planes:
-            return self.plane
-        i = bisect.bisect_right(self._plane_times, t + 1e-12) - 1
-        return self._planes[max(i, 0)][1]
-
     # Process model ----------------------------------------------------------------------------------------------
-
-    def _accel(self, v: np.ndarray) -> np.ndarray:
-        if self.cfg.drag == 0.0:
-            return G
-        return G - self.cfg.drag * np.sqrt(v @ v) * v
 
     def _flush(self) -> None:
         """Apply the free flight since the last covariance update to P in one go.
@@ -170,7 +160,8 @@ class BallTracker:
         The state is integrated step by step (the bounce needs it), but between bounces the covariance only needs
         F(T) and the accumulated process noise, so it is propagated once per segment instead of every step (the
         per-step 6x6 products dominated replay). The noise is the per-step model's, summed: each `max_step` adds
-        (accel_noise * dt)^2 of velocity variance, and the sum is carried exactly (`_accumulate`)."""
+        (accel_noise * dt)^2 of velocity variance, and `_predict_to` carries the sum exactly (per axis: position,
+        cross and velocity terms, each step's noise carried through F(dt) before the next is added)."""
         T = self._pend
         if T <= 0.0:
             return
@@ -184,75 +175,106 @@ class BallTracker:
         Q[3:, 3:] = _I3 * qvv
         self.P = F @ self.P @ F.T + Q
 
-    def _accumulate(self, dt: float) -> None:
-        """Add one step to the pending segment: the noise so far is carried through F(dt), then this step's added,
-        the same sum the per-step update computes (per axis: position, cross and velocity terms)."""
-        qpp, qpv, qvv = self._pend_q
-        q = (self.cfg.accel_noise * dt) ** 2
-        self._pend_q = (qpp + 2 * dt * qpv + dt * dt * qvv + q * dt * dt / 4, qpv + dt * qvv + q * dt / 2, qvv + q)
-        self._pend += dt
-
-    def _step(self, dt: float) -> None:
-        plane = self._plane_at(self.t)
-        p, v = self.x[:3], self.x[3:]
-        if self._dwell > 0:
-            # On the rubber: the ball rides with the paddle until the contact time is over, then leaves.
-            self._flush()
-            self._dwell -= dt
-            self.x[:3] = p + (plane.velocity if plane is not None else 0.0) * dt
-            self.P[3:, 3:] += _I3 * (self.cfg.accel_noise * dt) ** 2
-            return
-        a = self._accel(v)
-        p_new = p + v * dt + 0.5 * a * dt * dt
-        v_new = v + a * dt
-        self._accumulate(dt)
-        if plane is not None:
-            n = plane.normal
-            height = (p_new - plane.point) @ n - self.cfg.contact_offset
-            approaching = (v_new - plane.velocity) @ n < 0
-            if height < 0 and approaching:
-                vn = (v_new - plane.velocity) @ n
-                v_new = v_new - (1 + self.cfg.restitution) * vn * n
-                p_new = p_new - height * n
-                self._flush()
-                self.P[:3, :3] += _I3 * self.cfg.bounce_pos_noise**2
-                self.P[3:, 3:] += _I3 * self.cfg.bounce_vel_noise**2
-                self.bounced = True
-                self._dwell = self.cfg.contact_time
-        self.x = np.concatenate([p_new, v_new])
-
     def _predict_to(self, t: float) -> None:
-        while self.t < t - 1e-12:
-            dt = min(self.cfg.max_step, t - self.t)
-            self._step(dt)
-            self.t += dt
+        """Integrate the state to `t` in steps of at most `max_step`, bouncing off the paddle where it was.
+
+        The loop runs on Python floats: per step it is a handful of 3-vector operations, for which numpy's call
+        overhead was most of the replay cost. The arithmetic is the same, term for term."""
+        cfg = self.cfg
+        tt = self.t
+        if tt < t - 1e-12:
+            px, py, pz, vx, vy, vz = self.x.tolist()
+            drag, e, off = cfg.drag, cfg.restitution, cfg.contact_offset
+            an2 = cfg.accel_noise**2
+            gz = float(G[2])
+            pend = self._pend
+            qpp, qpv, qvv = self._pend_q
+            times, planes = self._plane_times, self._planes
+            n_planes = len(times)
+            i = bisect.bisect_right(times, tt + 1e-12) - 1 if n_planes else -1
+            plane = None
+            pl = None  # the current plane as floats: point, normal, velocity
+            while tt < t - 1e-12:
+                dt = min(cfg.max_step, t - tt)
+                if n_planes:
+                    while i + 1 < n_planes and times[i + 1] <= tt + 1e-12:
+                        i += 1
+                    cur = planes[max(i, 0)][1]
+                else:
+                    cur = self.plane
+                if cur is not plane:
+                    plane = cur
+                    pl = None if plane is None else (*plane.point.tolist(), *plane.normal.tolist(),
+                                                     *plane.velocity.tolist())
+                if self._dwell > 0:
+                    # On the rubber: the ball rides with the paddle until the contact time is over, then leaves.
+                    self._pend, self._pend_q = pend, (qpp, qpv, qvv)
+                    self._flush()
+                    pend, qpp, qpv, qvv = 0.0, 0.0, 0.0, 0.0
+                    self._dwell -= dt
+                    if pl is not None:
+                        px, py, pz = px + pl[6] * dt, py + pl[7] * dt, pz + pl[8] * dt
+                    self.P[3:, 3:] += _I3 * ((cfg.accel_noise * dt) ** 2)
+                    tt += dt
+                    continue
+                if drag == 0.0:
+                    ax, ay, az = 0.0, 0.0, gz
+                else:
+                    k = drag * math.sqrt(vx * vx + vy * vy + vz * vz)
+                    ax, ay, az = -k * vx, -k * vy, gz - k * vz
+                h2 = 0.5 * dt * dt
+                px, py, pz = px + vx * dt + ax * h2, py + vy * dt + ay * h2, pz + vz * dt + az * h2
+                vx, vy, vz = vx + ax * dt, vy + ay * dt, vz + az * dt
+                # The pending segment's noise: carried through F(dt), then this step's added (see `_flush`).
+                q = an2 * dt * dt
+                qpp, qpv, qvv = qpp + 2 * dt * qpv + dt * dt * qvv + q * dt * dt / 4, qpv + dt * qvv + q * dt / 2, qvv + q
+                pend += dt
+                if pl is not None:
+                    nx, ny, nz = pl[3], pl[4], pl[5]
+                    height = (px - pl[0]) * nx + (py - pl[1]) * ny + (pz - pl[2]) * nz - off
+                    vn = (vx - pl[6]) * nx + (vy - pl[7]) * ny + (vz - pl[8]) * nz
+                    if height < 0 and vn < 0:
+                        c = (1 + e) * vn
+                        vx, vy, vz = vx - c * nx, vy - c * ny, vz - c * nz
+                        px, py, pz = px - height * nx, py - height * ny, pz - height * nz
+                        self._pend, self._pend_q = pend, (qpp, qpv, qvv)
+                        self._flush()
+                        pend, qpp, qpv, qvv = 0.0, 0.0, 0.0, 0.0
+                        self.P[:3, :3] += _I3 * cfg.bounce_pos_noise**2
+                        self.P[3:, 3:] += _I3 * cfg.bounce_vel_noise**2
+                        self.bounced = True
+                        self._dwell = cfg.contact_time
+                tt += dt
+            self.x = np.array([px, py, pz, vx, vy, vz])
+            self._pend, self._pend_q = pend, (qpp, qpv, qvv)
         self.t = t
         self._flush()
 
     # Measurements -----------------------------------------------------------------------------------------------
 
     def _apply(self, m: _Measurement) -> bool:
-        """Kalman update; False if the gate rejected the measurement."""
+        """Kalman update; False if the gate rejected the measurement.
+
+        H only touches position, so H P H^T and P H^T are taken from slices of P, and S is inverted directly (it
+        is positive definite: R is)."""
         if m.kind == "line":
-            d = m.b / np.linalg.norm(m.b)
-            Pp = np.eye(3) - np.outer(d, d)  # the components across the line
-            H = np.zeros((3, 6))
-            H[:, :3] = Pp
-            z = Pp @ m.a
-            R = np.eye(3) * m.sigma**2
+            d = m.b / math.sqrt(m.b @ m.b)
+            Hp = _I3 - np.outer(d, d)  # the components across the line
+            z = Hp @ m.a
+            R = _I3 * m.sigma**2
         elif m.kind == "depth":
-            d = m.b / np.linalg.norm(m.b)
-            H = np.zeros((1, 6))
-            H[0, :3] = d
+            d = m.b / math.sqrt(m.b @ m.b)
+            Hp = d[None, :]
             z = np.array([d @ m.a + m.depth])
             R = np.array([[m.sigma**2]])
         else:
             raise ValueError(m.kind)
-        y = z - H @ self.x
-        S = H @ self.P @ H.T + R
-        S_inv = np.linalg.pinv(S)
+        y = z - Hp @ self.x[:3]
+        PHt = self.P[:, :3] @ Hp.T
+        S = Hp @ PHt[:3] + R
+        S_inv = np.linalg.inv(S)
         if m.gated and self.cfg.gate > 0:
-            if np.linalg.norm(y) > self.cfg.max_innovation or float(y @ S_inv @ y) > self.cfg.gate**2 * len(y):
+            if math.sqrt(y @ y) > self.cfg.max_innovation or float(y @ S_inv @ y) > self.cfg.gate**2 * len(y):
                 self.rejected += 1
                 self._consecutive_rejections += 1
                 if self._consecutive_rejections < self.cfg.max_rejections:
@@ -261,13 +283,16 @@ class BallTracker:
                 self.relocks += 1
                 self._consecutive_rejections = 0
                 self.P = np.diag([self.cfg.relock_pos_sigma**2] * 3 + [self.cfg.relock_vel_sigma**2] * 3)
-                S = H @ self.P @ H.T + R
-                S_inv = np.linalg.pinv(S)
+                PHt = self.P[:, :3] @ Hp.T
+                S = Hp @ PHt[:3] + R
+                S_inv = np.linalg.inv(S)
             else:
                 self._consecutive_rejections = 0
-        K = self.P @ H.T @ S_inv
+        K = PHt @ S_inv
         self.x = self.x + K @ y
-        I_KH = np.eye(6) - K @ H
+        # Joseph form, with K H = [K Hp, 0].
+        I_KH = np.eye(6)
+        I_KH[:, :3] -= K @ Hp
         self.P = I_KH @ self.P @ I_KH.T + K @ R @ K.T
         return True
 
@@ -363,18 +388,23 @@ class BallTracker:
         plane = plane or self.plane
         if plane is None:
             return None
-        n = plane.normal
-        t, p, v = 0.0, self.pos.copy(), self.vel.copy()
-        dt = self.cfg.max_step
-        h_prev = (p - plane.point) @ n - self.cfg.contact_offset
+        cfg = self.cfg
+        drag, gz, off, dt = cfg.drag, float(G[2]), cfg.contact_offset, cfg.max_step
+        ox, oy, oz = plane.point.tolist()
+        nx, ny, nz = plane.normal.tolist()
+        px, py, pz, vx, vy, vz = self.x.tolist()
+        h2 = 0.5 * dt * dt
+        t = 0.0
+        h_prev = (px - ox) * nx + (py - oy) * ny + (pz - oz) * nz - off
         while t < horizon:
-            a = self._accel(v)
-            p = p + v * dt + 0.5 * a * dt * dt
-            v = v + a * dt
+            k = drag * math.sqrt(vx * vx + vy * vy + vz * vz)
+            ax, ay, az = -k * vx, -k * vy, gz - k * vz
+            px, py, pz = px + vx * dt + ax * h2, py + vy * dt + ay * h2, pz + vz * dt + az * h2
+            vx, vy, vz = vx + ax * dt, vy + ay * dt, vz + az * dt
             t += dt
-            h = (p - plane.point) @ n - self.cfg.contact_offset
-            if h <= 0 and h_prev > 0 and (v @ n) < 0:
-                frac = h_prev / (h_prev - h)
-                return self.t + t - dt * (1 - frac), p - v * dt * (1 - frac)
+            h = (px - ox) * nx + (py - oy) * ny + (pz - oz) * nz - off
+            if h <= 0 and h_prev > 0 and vx * nx + vy * ny + vz * nz < 0:
+                back = dt * (1 - h_prev / (h_prev - h))
+                return self.t + t - back, np.array([px - vx * back, py - vy * back, pz - vz * back])
             h_prev = h
         return None

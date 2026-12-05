@@ -65,7 +65,8 @@ Tasks train with `xlerobot-train --env module:function`; the juggle policy's rec
 - `src/xlerobot_rl/robot/xlerobot_constants.py`: ports, ids, cameras, the LeRobot degree formula, kept in step with the
   runtime's config.
 - `src/xlerobot_rl/rl/`: CPU PPO, a port of zecice's trainer (MIT) made generic: any env factory in worker
-  processes, several agents per env (one per arm), a running observation normaliser, checkpoints and a CSV log;
+  processes, several agents per env (one per arm), a running observation normaliser, a linear curriculum (the env's
+  `set_level`), checkpoints and a CSV log;
   `xlerobot-train` is its CLI. Torch is only needed here (`--extra train`).
 - `src/xlerobot_rl/export.py`: `PolicyContract` and `write_contract`, the file `xlerobot_rust`'s `policy_runner` reads;
   `export_mlp_onnx`, the policy as ONNX (opset 17: normaliser, MLP, output clip and scale) built from plain weights.

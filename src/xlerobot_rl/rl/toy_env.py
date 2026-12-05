@@ -2,6 +2,7 @@
 
 obs = (position, target), action = velocity (clipped to +-1, times 0.1), reward = -|position - target|. An agent
 that leaves [-2, 2] fails (terminated); episodes are cut at 40 steps. Learnable in a few thousand samples.
+`set_level` scales how far apart start and target may be drawn (the curriculum hook); each episode reports it.
 """
 
 from __future__ import annotations
@@ -17,6 +18,10 @@ class ToyEnv:
     def __init__(self, horizon: int = 40):
         self.horizon = horizon
         self.rng = np.random.default_rng(0)
+        self.level = 1.0
+
+    def set_level(self, level: float) -> None:
+        self.level = float(level)
 
     def meta(self) -> dict:
         return {"obs_dim": 2, "act_dim": 1, "n_agents": 2, "action_scale": [0.1], "contract": None}
@@ -24,8 +29,8 @@ class ToyEnv:
     def reset(self, seed: int | None = None) -> np.ndarray:
         if seed is not None:
             self.rng = np.random.default_rng(seed)
-        self.x = self.rng.uniform(-1, 1, 2)
-        self.target = self.rng.uniform(-1, 1, 2)
+        self.x = self.rng.uniform(-1, 1, 2) * self.level
+        self.target = self.rng.uniform(-1, 1, 2) * self.level
         self.t = 0
         self.ret = np.zeros(2)
         return self._obs()
@@ -43,7 +48,8 @@ class ToyEnv:
         trunc = np.full(2, self.t >= self.horizon)
         info = {}
         if np.any(term | trunc):
-            info["episodes"] = [{"return": float(self.ret[i]), "length": self.t, "failed": bool(term[i])}
+            info["episodes"] = [{"return": float(self.ret[i]), "length": self.t, "failed": bool(term[i]),
+                                 "level": self.level}
                                 for i in range(2)]
         return self._obs(), rew, term, trunc, info
 

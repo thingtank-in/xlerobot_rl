@@ -76,6 +76,21 @@ def test_vec_env_steps_resets_and_marks_the_other_agent_truncated():
         env.close()
 
 
+def test_vec_env_set_level_reaches_every_env_at_its_next_reset():
+    env = VecEnv("xlerobot_rl.rl.toy_env:make_env", n_workers=2, envs_per_worker=2, seed=3)
+    try:
+        env.set_level(0.25)
+        obs = env.reset()
+        assert np.abs(obs).max() <= 0.25  # start and target drawn within the level's range
+        eps = []
+        for _ in range(40):
+            *_, e = env.step(np.zeros((8, 1)))
+            eps += e
+        assert eps and {e["level"] for e in eps} == {0.25}
+    finally:
+        env.close()
+
+
 def test_load_factory_needs_module_and_function():
     assert load_factory("xlerobot_rl.rl.toy_env:make_env")().n_agents == 2
     with pytest.raises(ValueError):
@@ -95,3 +110,24 @@ def test_ppo_learns_the_toy_task(tmp_path: Path):
     first, last = float(rows[1]["ep_return"]), float(rows[-1]["ep_return"])
     assert last > first + 5, (first, last)
     assert (run / "policy.onnx").exists() and (run / "best.onnx").exists()
+
+
+def test_curriculum_ramps_then_holds_and_best_waits_for_the_full_task(tmp_path: Path):
+    pytest.importorskip("torch")
+    from xlerobot_rl.rl.train import curriculum_level, parse_args, train
+
+    a = parse_args(["--env", "x:y", "--curriculum-iters", "10", "--curriculum-start", "0.2"])
+    assert [round(curriculum_level(a, i), 2) for i in (0, 5, 10, 50)] == [0.2, 0.6, 1.0, 1.0]
+    assert curriculum_level(parse_args(["--env", "x:y"]), 0) == 1.0
+
+    run = train(parse_args(["--env", "xlerobot_rl.rl.toy_env:make_env", "--name", "cur", "--out", str(tmp_path),
+                            "--iters", "12", "--steps", "64", "--workers", "2", "--envs-per-worker", "2",
+                            "--hidden", "32", "--curriculum-iters", "6", "--save-every", "100"]))
+    import csv
+
+    rows = list(csv.DictReader((run / "log.csv").open()))
+    levels = [round(float(r["level"]), 4) for r in rows[:7]]
+    assert levels == [0.0, 0.1667, 0.3333, 0.5, 0.6667, 0.8333, 1.0]
+    import torch
+
+    assert torch.load(run / "best.pt", weights_only=False)["iter"] > 6  # never from the easy part

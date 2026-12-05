@@ -10,8 +10,12 @@ says otherwise.**
   identified actuator model, backlash, ONNX export with the normalizer baked in. Measured here (2026-12-05,
   `xlerobot_rl.rl`): the juggle residual policy, with the tracker in the loop and everything randomised, trains in
   27 min on a 16-thread laptop (4.8 M arm-steps at about 3000 per second, 14 sim workers, the trainer on 2 threads).
-  The rollout, not the update, is the cost: the tracker's replay was made 2x cheaper (one covariance update per
-  flight segment, one replay per frame) without changing its output.
+  The rollout, not the update, is the cost, and in the rollout the tracker, not MuJoCo: the tracker's replay was
+  made 2x cheaper (one covariance update per flight segment, one replay per frame), then its integration loop moved
+  to plain floats and its update dropped `pinv`, for 1.7x more on the env step (same output to 1e-13). After that
+  MuJoCo's `mj_step` is 19 % of an env step, so a GPU simulator (MuJoCo Warp, MJX) would only pay with the
+  tracker, mirror law and IK ported to batched GPU code too; it is not worth it while training plateaus before
+  it runs out of samples.
 - Use **microduck-playground** as the worked example of taking a recipe to new tasks: task-package layout, BAM friction
   randomization, the ONNX policy contract, cloud training on Hugging Face Jobs.
 - Keep the GPU frameworks (**MuJoCo Playground**, **mjlab**; MuJoCo Warp + rsl_rl + PyTorch, MuJoCo 4.x) as the option
